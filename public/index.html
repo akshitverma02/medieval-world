@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Medieval World 3D</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            font-family: monospace;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px;
+            pointer-events: none; /* Let clicks pass through to the 3D world */
+        }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h2>🏰 Medieval World</h2>
+        <div id="time-debug">Time: Loading...</div>
+        <div id="status">Connecting...</div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        // OrbitControls lets you drag/zoom the camera with your mouse
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- PART A: SETUP THE SCENE ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // Sky Blue (Daytime default)
+        
+        // The Camera (The "Eye")
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 10, 20); // Move camera up (Y=10) and back (Z=20)
+
+        // The Renderer (The "Painter")
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true; // Enable shadows
+        document.body.appendChild(renderer.domElement);
+
+        // Add Mouse Controls
+        const controls = new OrbitControls(camera, renderer.domElement);
+
+        // --- PART B: BUILD THE WORLD ---
+        
+        // 1. The Ground (A simple green plane)
+        const groundGeometry = new THREE.PlaneGeometry(100, 100);
+        const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x4caf50 });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2; // Rotate to lay flat
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // 2. The Sun (Directional Light) & Ambient Light
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.5); // Soft white light
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+        sunLight.position.set(10, 20, 10);
+        sunLight.castShadow = true;
+        scene.add(sunLight);
+
+        // 3. Simple Building (The Smithy)
+const buildingGroup = new THREE.Group();
+
+// Walls
+const walls = new THREE.Mesh(
+    new THREE.BoxGeometry(4, 3, 4),
+    new THREE.MeshStandardMaterial({ color: 0x8d6e63 }) // Brown wood
+);
+walls.position.y = 1.5;
+walls.castShadow = true;
+walls.receiveShadow = true;
+buildingGroup.add(walls);
+
+// Roof
+const roof = new THREE.Mesh(
+    new THREE.ConeGeometry(3.5, 2, 4),
+    new THREE.MeshStandardMaterial({ color: 0x5d4037 }) // Darker wood
+);
+roof.position.y = 3.5;
+roof.rotation.y = Math.PI / 4; // Rotate 45 degrees
+roof.castShadow = true;
+buildingGroup.add(roof);
+
+// Move the whole building back a bit
+buildingGroup.position.set(-5, 0, -5);
+scene.add(buildingGroup);
+
+        // --- PART C: CONNECT TO SERVER ---
+        const socket = io();
+        const timeDebug = document.getElementById('time-debug');
+        const statusDiv = document.getElementById('status');
+
+        // This variable stores the server time locally so our animation loop can use it
+        let clientTime = 800; 
+
+        socket.on('connect', () => {
+            statusDiv.innerText = "🟢 Connected";
+            statusDiv.style.color = "#0f0";
+        });
+
+        // ... inside <script type="module"> ...
+
+        // A Dictionary to keep track of 3D objects we have already created
+        // Format: { "blacksmith_01": THREE.Mesh, "baker_01": THREE.Mesh }
+const villagerMeshes = {};
+// Function to build a "Pawn" character without external files
+function createVillagerMesh(color) {
+    const group = new THREE.Group();
+
+    // 1. The Body (Cylinder)
+    const bodyGeo = new THREE.CylinderGeometry(0.4, 0.4, 1.2, 8);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: color });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    body.position.y = 0.6; // Raise it so it sits ON the ground, not IN it
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+
+    // 2. The Head (Sphere)
+    const headGeo = new THREE.SphereGeometry(0.3, 16, 16);
+    const headMat = new THREE.MeshStandardMaterial({ color: 0xffccaa }); // Skin tone
+    const head = new THREE.Mesh(headGeo, headMat);
+    head.position.y = 1.4; // Place on top of body
+    head.castShadow = true;
+    group.add(head);
+
+    return group;
+}
+socket.on('worldUpdate', (worldState) => {
+    // Update Time
+    clientTime = worldState.timeOfDay;
+    timeDebug.innerText = `Time: ${clientTime}`;
+
+    Object.values(worldState.villagers).forEach(data => {
+        
+        // CASE A: Create New Villager
+        if (!villagerMeshes[data.id]) {
+            
+            // Pick a color based on role
+            let roleColor = 0x888888; // Grey default
+            if (data.role === "Blacksmith") roleColor = 0xd32f2f; // Red
+            if (data.role === "Baker") roleColor = 0xffeb3b;      // Yellow
+
+            // Create the mesh using our new function
+            const villagerGroup = createVillagerMesh(roleColor);
+            
+            // Add to scene
+            scene.add(villagerGroup);
+            
+            // Save to dictionary
+            villagerMeshes[data.id] = villagerGroup;
+        }
+
+        // CASE B: Move Villager
+        const mesh = villagerMeshes[data.id];
+        
+        // Smoothly move the group to the new position
+        mesh.position.set(data.position.x, 0, data.position.z);
+    });
+});
+
+        // --- PART D: THE ANIMATION LOOP ---
+        // This runs 60 times per second on your browser
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 1. Update Sun Position based on Time
+            // Map 0-2400 time to 0-360 degrees (in Radians)
+            // 0 (Midnight) = -90 deg, 1200 (Noon) = 90 deg
+            const angle = (clientTime / 2400) * (Math.PI * 2); 
+            
+            // Move the sun in a circle radius of 50
+            sunLight.position.x = Math.cos(angle) * 50;
+            sunLight.position.y = Math.sin(angle) * 50;
+            sunLight.lookAt(0,0,0);
+
+            // 2. Change Sky Color based on height of sun
+            if (sunLight.position.y > 0) {
+                scene.background.setHex(0x87CEEB); // Day Blue
+                ambientLight.intensity = 0.5;
+            } else {
+                scene.background.setHex(0x000022); // Night Black/Blue
+                ambientLight.intensity = 0.1;
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        animate(); // Start the loop
+
+        // Handle window resizing
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
